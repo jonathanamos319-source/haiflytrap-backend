@@ -5,8 +5,8 @@ const PRODUCTS = [
     id: 'bk-spray-001',
     name: 'Broadkiller Surface Spray',
     category: 'organic-sprays',
-    price: 3000,
-    original_price: 3500,
+    price: 3500,
+    original_price: null,
     image: '/images/Broadkillersurefacespray.png',
     description: 'Premium odourless botanical insecticide safe for families and pets. Highly effective against flies, mosquitoes, and crawling insects.',
     rating: 5.0,
@@ -29,8 +29,8 @@ const PRODUCTS = [
     id: 'carton-bulk-001',
     name: 'Carton',
     category: 'accessories',
-    price: 100000,
-    original_price: 120000,
+    price: 120000,
+    original_price: null,
     image: '/images/a carton.png',
     description: 'Bulk carton pack for distributors and large facilities. Includes 6 units of Broadkiller Surface Spray.',
     rating: 4.8,
@@ -71,7 +71,11 @@ async function seed() {
   try {
     for (const p of PRODUCTS) {
       const priceLabel = `₦${Number(p.price).toLocaleString()}`;
-      const originalPriceLabel = p.original_price ? `₦${Number(p.original_price).toLocaleString()}` : null;
+      const validOriginalPrice =
+        p.original_price && Number(p.original_price) > Number(p.price)
+          ? Number(p.original_price)
+          : null;
+      const originalPriceLabel = validOriginalPrice ? `₦${validOriginalPrice.toLocaleString()}` : null;
 
       await pool.query(
         `INSERT INTO products (
@@ -81,10 +85,14 @@ async function seed() {
         ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
           category = EXCLUDED.category,
+          price = EXCLUDED.price,
+          original_price = EXCLUDED.original_price,
+          price_label = EXCLUDED.price_label,
+          original_price_label = EXCLUDED.original_price_label,
           image = EXCLUDED.image,
           description = EXCLUDED.description;`,
         [
-          p.id, p.name, p.category, p.price, p.original_price, priceLabel, originalPriceLabel,
+          p.id, p.name, p.category, p.price, validOriginalPrice, priceLabel, originalPriceLabel,
           p.image, p.description, p.rating, p.reviews, p.in_stock, p.min_quantity || 1, p.features || null
         ]
       );

@@ -7,6 +7,7 @@ dotenv.config();
 
 let redisClient: Redis | null = null;
 let isConnected = false;
+let hasPurgedProductCacheOnBoot = false;
 
 const host = process.env.REDIS_HOST || '127.0.0.1';
 const port = parseInt(process.env.REDIS_PORT || '6379', 10);
@@ -34,6 +35,14 @@ if (process.env.REDIS_PORT || process.env.REDIS_HOST) {
     redisClient.on('connect', () => {
       isConnected = true;
       console.log(`⚡ [Redis] Connected successfully to ${host}:${port}`);
+    });
+
+    redisClient.on('ready', () => {
+      isConnected = true;
+      if (!hasPurgedProductCacheOnBoot) {
+        hasPurgedProductCacheOnBoot = true;
+        invalidateProductCache().catch(() => {});
+      }
     });
 
     redisClient.on('error', (err) => {

@@ -22,6 +22,7 @@ const health_routes_1 = __importDefault(require("./routes/health.routes"));
 const blogs_routes_1 = __importDefault(require("./routes/blogs.routes"));
 const seo_routes_1 = __importDefault(require("./routes/seo.routes"));
 const notifications_routes_1 = __importDefault(require("./routes/notifications.routes"));
+const products_controller_1 = require("./controllers/products.controller");
 const app = (0, express_1.default)();
 exports.app = app;
 // Security Middleware
@@ -59,6 +60,7 @@ app.use(errorHandler_1.errorHandler);
 const PORT = process.env.PORT || 3001;
 const server = app.listen(PORT, () => {
     console.log(`🚀 Haifly Trap API running on port ${PORT}`);
+    (0, products_controller_1.syncProductPricingOnStartup)();
 });
 exports.server = server;
 exports.default = app;

@@ -17,6 +17,7 @@ import healthRoutes from './routes/health.routes';
 import blogsRoutes from './routes/blogs.routes';
 import seoRoutes from './routes/seo.routes';
 import notificationsRoutes from './routes/notifications.routes';
+import { syncProductPricingOnStartup } from './controllers/products.controller';
 
 const app = express();
 
@@ -64,6 +65,7 @@ const PORT = process.env.PORT || 3001;
 
 const server = app.listen(PORT, () => {
   console.log(`🚀 Haifly Trap API running on port ${PORT}`);
+  syncProductPricingOnStartup();
 });
 
 export default app;

@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.deleteProduct = exports.updateProduct = exports.createProduct = exports.getProductById = exports.getProducts = void 0;
+exports.syncProductPricingOnStartup = syncProductPricingOnStartup;
 const db_1 = require("../config/db");
 const uploadImage_1 = require("../middleware/uploadImage");
 const redis_1 = require("../config/redis");
@@ -44,7 +45,8 @@ function formatProduct(row) {
     if (!row)
         return row;
     const priceNum = Number(row.price) || 0;
-    const origPriceNum = row.original_price != null ? Number(row.original_price) : undefined;
+    const rawOrigPrice = row.original_price != null ? Number(row.original_price) : undefined;
+    const origPriceNum = rawOrigPrice != null && rawOrigPrice > priceNum ? rawOrigPrice : undefined;
     let features = row.features;
     if (typeof features === 'string') {
         try {
@@ -139,6 +141,50 @@ const getProductById = async (req, res, next) => {
     }
 };
 exports.getProductById = getProductById;
+function normalizePricingColumns(mappedCols, fallbackPrice = 0, fallbackOriginalPrice = null) {
+    if (mappedCols.price !== undefined) {
+        mappedCols.price = Number(mappedCols.price);
+        mappedCols.price_label = `₦${mappedCols.price.toLocaleString()}`;
+    }
+    const effectivePrice = mappedCols.price !== undefined ? mappedCols.price : fallbackPrice;
+    const hasExplicitOriginal = Object.prototype.hasOwnProperty.call(mappedCols, 'original_price');
+    const candidateOriginal = hasExplicitOriginal
+        ? mappedCols.original_price != null && mappedCols.original_price !== ''
+            ? Number(mappedCols.original_price)
+            : null
+        : fallbackOriginalPrice;
+    if (hasExplicitOriginal || (mappedCols.price !== undefined && fallbackOriginalPrice != null)) {
+        if (candidateOriginal != null && Number.isFinite(candidateOriginal) && candidateOriginal > effectivePrice) {
+            mappedCols.original_price = candidateOriginal;
+            mappedCols.original_price_label = `₦${candidateOriginal.toLocaleString()}`;
+        }
+        else {
+            mappedCols.original_price = null;
+            mappedCols.original_price_label = null;
+        }
+    }
+}
+async function syncProductPricingOnStartup() {
+    try {
+        const updatedCarton = await db_1.pool.query(`UPDATE products
+       SET price = 120000,
+           price_label = '₦120,000',
+           original_price = NULL,
+           original_price_label = NULL
+       WHERE id = 'carton-bulk-001' AND price = 100000`);
+        const clearedSamePrice = await db_1.pool.query(`UPDATE products
+       SET original_price = NULL,
+           original_price_label = NULL
+       WHERE original_price IS NOT NULL AND original_price <= price`);
+        if ((updatedCarton.rowCount ?? 0) > 0 || (clearedSamePrice.rowCount ?? 0) > 0) {
+            await (0, redis_1.invalidateProductCache)();
+            console.log(`✓ [Startup] Synced product pricing (carton: ${updatedCarton.rowCount}, cleared invalid original_price: ${clearedSamePrice.rowCount})`);
+        }
+    }
+    catch (err) {
+        console.warn('[Startup] Product pricing sync skipped:', err.message);
+    }
+}
 const createProduct = async (req, res, next) => {
     try {
         const productData = req.body;
@@ -149,10 +195,7 @@ const createProduct = async (req, res, next) => {
                 mappedCols[col] = val;
             }
         }
-        if (mappedCols.price !== undefined) {
-            mappedCols.price = Number(mappedCols.price);
-            mappedCols.price_label = `₦${mappedCols.price.toLocaleString()}`;
-        }
+        normalizePricingColumns(mappedCols);
         const keys = Object.keys(mappedCols);
         if (keys.length === 0) {
             res.status(400).json({ success: false, error: 'No valid product fields provided' });
@@ -181,19 +224,17 @@ const updateProduct = async (req, res, next) => {
                 mappedCols[col] = val;
             }
         }
-        if (mappedCols.price !== undefined) {
-            mappedCols.price = Number(mappedCols.price);
-            mappedCols.price_label = `₦${mappedCols.price.toLocaleString()}`;
-        }
+        // Check if product exists in database before normalizing pricing against existing row
+        const existing = await db_1.pool.query('SELECT id, price, original_price FROM products WHERE id = $1', [id]);
+        const existingRow = existing.rows[0];
+        normalizePricingColumns(mappedCols, existingRow?.price != null ? Number(existingRow.price) : 0, existingRow?.original_price != null ? Number(existingRow.original_price) : null);
         const keys = Object.keys(mappedCols);
         if (keys.length === 0) {
             res.status(400).json({ success: false, error: 'No valid update fields provided' });
             return;
         }
-        // Check if product exists in database
-        const existing = await db_1.pool.query('SELECT id FROM products WHERE id = $1', [id]);
         let row;
-        if (existing.rows.length === 0) {
+        if (!existingRow) {
             // Product was a default in-memory product: UPSERT into database!
             const insertCols = ['id', ...keys];
             const insertValues = [id, ...keys.map(k => mappedCols[k])];

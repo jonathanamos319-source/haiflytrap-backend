@@ -44,7 +44,8 @@ const COLUMN_MAP: Record<string, string> = {
 function formatProduct(row: any) {
   if (!row) return row;
   const priceNum = Number(row.price) || 0;
-  const origPriceNum = row.original_price != null ? Number(row.original_price) : undefined;
+  const rawOrigPrice = row.original_price != null ? Number(row.original_price) : undefined;
+  const origPriceNum = rawOrigPrice != null && rawOrigPrice > priceNum ? rawOrigPrice : undefined;
   let features = row.features;
   if (typeof features === 'string') {
     try { features = JSON.parse(features); } catch { }
@@ -112,7 +113,7 @@ export const getProducts = async (req: Request, res: Response<ApiResponse>, next
     const data = result.rows.map(formatProduct);
 
     // Save in Redis cache for subsequent visitors (1 hour TTL)
-    setJsonCache(cacheKey, data, 3600).catch(() => {});
+    setJsonCache(cacheKey, data, 3600).catch(() => { });
 
     res.setHeader('X-Cache', 'MISS');
     res.status(200).json({ success: true, data });
@@ -138,6 +139,62 @@ export const getProductById = async (req: Request, res: Response<ApiResponse>, n
   }
 };
 
+function normalizePricingColumns(
+  mappedCols: Record<string, any>,
+  fallbackPrice = 0,
+  fallbackOriginalPrice: number | null = null
+) {
+  if (mappedCols.price !== undefined) {
+    mappedCols.price = Number(mappedCols.price);
+    mappedCols.price_label = `₦${mappedCols.price.toLocaleString()}`;
+  }
+
+  const effectivePrice = mappedCols.price !== undefined ? mappedCols.price : fallbackPrice;
+  const hasExplicitOriginal = Object.prototype.hasOwnProperty.call(mappedCols, 'original_price');
+  const candidateOriginal = hasExplicitOriginal
+    ? mappedCols.original_price != null && mappedCols.original_price !== ''
+      ? Number(mappedCols.original_price)
+      : null
+    : fallbackOriginalPrice;
+
+  if (hasExplicitOriginal || (mappedCols.price !== undefined && fallbackOriginalPrice != null)) {
+    if (candidateOriginal != null && Number.isFinite(candidateOriginal) && candidateOriginal > effectivePrice) {
+      mappedCols.original_price = candidateOriginal;
+      mappedCols.original_price_label = `₦${candidateOriginal.toLocaleString()}`;
+    } else {
+      mappedCols.original_price = null;
+      mappedCols.original_price_label = null;
+    }
+  }
+}
+
+export async function syncProductPricingOnStartup(): Promise<void> {
+  try {
+    const updatedCarton = await pool.query(
+      `UPDATE products
+       SET price = 120000,
+           price_label = '₦120,000',
+           original_price = NULL,
+           original_price_label = NULL
+       WHERE id = 'carton-bulk-001' AND price = 100000`
+    );
+    const clearedSamePrice = await pool.query(
+      `UPDATE products
+       SET original_price = NULL,
+           original_price_label = NULL
+       WHERE original_price IS NOT NULL AND original_price <= price`
+    );
+    if ((updatedCarton.rowCount ?? 0) > 0 || (clearedSamePrice.rowCount ?? 0) > 0) {
+      await invalidateProductCache();
+      console.log(
+        `✓ [Startup] Synced product pricing (carton: ${updatedCarton.rowCount}, cleared invalid original_price: ${clearedSamePrice.rowCount})`
+      );
+    }
+  } catch (err) {
+    console.warn('[Startup] Product pricing sync skipped:', (err as Error).message);
+  }
+}
+
 export const createProduct = async (req: Request, res: Response<ApiResponse>, next: NextFunction) => {
   try {
     const productData = req.body;
@@ -150,10 +207,7 @@ export const createProduct = async (req: Request, res: Response<ApiResponse>, ne
       }
     }
 
-    if (mappedCols.price !== undefined) {
-      mappedCols.price = Number(mappedCols.price);
-      mappedCols.price_label = `₦${mappedCols.price.toLocaleString()}`;
-    }
+    normalizePricingColumns(mappedCols);
 
     const keys = Object.keys(mappedCols);
     if (keys.length === 0) {
@@ -190,10 +244,14 @@ export const updateProduct = async (req: Request, res: Response<ApiResponse>, ne
       }
     }
 
-    if (mappedCols.price !== undefined) {
-      mappedCols.price = Number(mappedCols.price);
-      mappedCols.price_label = `₦${mappedCols.price.toLocaleString()}`;
-    }
+    // Check if product exists in database before normalizing pricing against existing row
+    const existing = await pool.query('SELECT id, price, original_price FROM products WHERE id = $1', [id]);
+    const existingRow = existing.rows[0];
+    normalizePricingColumns(
+      mappedCols,
+      existingRow?.price != null ? Number(existingRow.price) : 0,
+      existingRow?.original_price != null ? Number(existingRow.original_price) : null
+    );
 
     const keys = Object.keys(mappedCols);
     if (keys.length === 0) {
@@ -201,11 +259,8 @@ export const updateProduct = async (req: Request, res: Response<ApiResponse>, ne
       return;
     }
 
-    // Check if product exists in database
-    const existing = await pool.query('SELECT id FROM products WHERE id = $1', [id]);
-
     let row: any;
-    if (existing.rows.length === 0) {
+    if (!existingRow) {
       // Product was a default in-memory product: UPSERT into database!
       const insertCols = ['id', ...keys];
       const insertValues = [id, ...keys.map(k => mappedCols[k])];
@@ -256,7 +311,7 @@ export const deleteProduct = async (req: Request, res: Response<ApiResponse>, ne
     }
 
     if (product.cloudinary_public_id) {
-      await deleteFromCloudinary(product.cloudinary_public_id).catch(() => {});
+      await deleteFromCloudinary(product.cloudinary_public_id).catch(() => { });
     }
 
     await pool.query('DELETE FROM products WHERE id = $1', [id]);
