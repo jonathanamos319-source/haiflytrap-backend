@@ -166,6 +166,12 @@ function normalizePricingColumns(mappedCols, fallbackPrice = 0, fallbackOriginal
 }
 async function syncProductPricingOnStartup() {
     try {
+        const updatedSpray = await db_1.pool.query(`UPDATE products
+       SET price = 3500,
+           price_label = '₦3,500',
+           original_price = NULL,
+           original_price_label = NULL
+       WHERE id = 'bk-spray-001' AND price = 3000`);
         const updatedCarton = await db_1.pool.query(`UPDATE products
        SET price = 120000,
            price_label = '₦120,000',
@@ -176,9 +182,11 @@ async function syncProductPricingOnStartup() {
        SET original_price = NULL,
            original_price_label = NULL
        WHERE original_price IS NOT NULL AND original_price <= price`);
-        if ((updatedCarton.rowCount ?? 0) > 0 || (clearedSamePrice.rowCount ?? 0) > 0) {
+        if ((updatedSpray.rowCount ?? 0) > 0 ||
+            (updatedCarton.rowCount ?? 0) > 0 ||
+            (clearedSamePrice.rowCount ?? 0) > 0) {
             await (0, redis_1.invalidateProductCache)();
-            console.log(`✓ [Startup] Synced product pricing (carton: ${updatedCarton.rowCount}, cleared invalid original_price: ${clearedSamePrice.rowCount})`);
+            console.log(`✓ [Startup] Synced product pricing (spray: ${updatedSpray.rowCount}, carton: ${updatedCarton.rowCount}, cleared invalid original_price: ${clearedSamePrice.rowCount})`);
         }
     }
     catch (err) {
